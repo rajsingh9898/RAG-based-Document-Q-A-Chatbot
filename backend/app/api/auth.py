@@ -1,16 +1,20 @@
-from fastapi import APIRouter, HTTPException, Depends
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Depends, Request
 from app.models.schemas import TokenVerification, TokenResponse, User
 from app.services.firebase_service import verify_firebase_token
-import uuid
+from app.security.auth import AuthenticatedUser, get_current_user
+from app.middleware.rate_limit import limiter
 
 router = APIRouter()
 
 
 @router.post("/verify", response_model=TokenResponse)
-async def verify_token(request: TokenVerification):
+@limiter.limit("60/minute")
+async def verify_token(request: Request, body: TokenVerification):
     """Verify Firebase token and return user info"""
     try:
-        user_data = await verify_firebase_token(request.token)
+        user_data = await verify_firebase_token(body.token)
         return TokenResponse(
             valid=True,
             user_id=user_data.get("uid"),
@@ -25,14 +29,14 @@ async def verify_token(request: TokenVerification):
 
 
 @router.get("/me", response_model=User)
-async def get_current_user(token: str):
+@limiter.limit("60/minute")
+async def me(request: Request, user: AuthenticatedUser = Depends(get_current_user)):
     """Get current user information"""
     try:
-        user_data = await verify_firebase_token(token)
         return User(
-            id=user_data.get("uid"),
-            email=user_data.get("email"),
-            display_name=user_data.get("displayName"),
+            id=user.firebase_uid,
+            email=user.email,
+            display_name=None,
             role="user"
         )
     except Exception as e:

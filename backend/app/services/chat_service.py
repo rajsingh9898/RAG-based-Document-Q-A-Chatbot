@@ -1,74 +1,143 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
 from openai import AsyncOpenAI
+from tenacity import retry, stop_after_attempt, wait_exponential_jitter
+
 from app.config import settings
 from app.models.schemas import ChatResponse
-from app.services.embedding_service import create_single_embedding
-from app.services.vector_service import search_similar
+from app.security.prompt_guard import sanitize_and_gate_message
+from app.services.cache_service import (
+    build_chat_response_cache_payload,
+    cache_chat_response,
+    get_cached_chat_response,
+)
+from app.services.document_service import documents_store
+from app.services.embedding_service import create_single_embedding_cached
 from app.services.search_service import hybrid_search
-from app.services.cache_service import get_cached_response, cache_response
-import json
-from datetime import datetime
-from app.models.schemas import Conversation
 
-client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY, timeout=30.0)
 
-# In-memory storage for conversations and history
-conversations_store = {}
-history_store = {}
+# In-memory storage for conversations and history (replace with Firestore/Redis in prod)
+conversations_store: dict[str, dict] = {}
+history_store: dict[str, list[dict]] = {}
+
+_SLIDING_WINDOW_TURNS: int = 6
+
 
 async def get_user_conversations(user_id: str) -> list[dict]:
+    """List conversation metadata rows for a user."""
+
     return [c for c in conversations_store.values() if c["user_id"] == user_id]
 
+
 async def get_history(conversation_id: str) -> list[dict]:
-    return history_store.get(conversation_id, [])
+    """Return raw message list for a conversation id."""
+
+    return list(history_store.get(conversation_id, []))
+
+
+def _sliding_history_window(prior_messages: list[dict], max_turns: int) -> list[dict[str, str]]:
+    """Keep the last ``max_turns`` user/assistant pairs (up to ``2 * max_turns`` messages)."""
+
+    if max_turns <= 0 or not prior_messages:
+        return []
+    max_messages = max_turns * 2
+    window = prior_messages[-max_messages:]
+    normalized: list[dict[str, str]] = []
+    for m in window:
+        role_raw = m.get("role")
+        content_raw = m.get("content")
+        if not isinstance(role_raw, str) or not isinstance(content_raw, str):
+            continue
+        role = role_raw.strip().lower()
+        if role not in {"user", "assistant"}:
+            continue
+        normalized.append({"role": role, "content": content_raw.strip()})
+    return normalized
+
+
+def _document_filename_for_source(document_id: str) -> str | None:
+    """Best-effort human-readable name for citations."""
+
+    doc = documents_store.get(document_id)
+    return doc.filename if doc is not None else None
 
 
 async def process_chat_message(
     message: str,
     user_id: str,
-    conversation_id: str = None,
-    document_ids: list[str] = None,
-    custom_prompt: str = None,
-    model: str = None
+    conversation_id: str | None = None,
+    document_ids: list[str] | None = None,
+    custom_prompt: str | None = None,
+    model: str | None = None,
 ) -> ChatResponse:
-    """Process chat message using RAG approach"""
+    """Process chat message using RAG: validate input, retrieve, answer with citations."""
 
-    # Generate conversation ID if not provided
+    message = sanitize_and_gate_message(message)
+
     if not conversation_id:
         conversation_id = str(uuid.uuid4())
 
-    # Check semantic cache first
-    cached_data = await get_cached_response(message)
-    if cached_data:
-        # Just wrap the string back into a full response
-        # Ensure conversation ID matches current context
+    existing = conversations_store.get(conversation_id)
+    if existing is not None:
+        if existing.get("user_id") != user_id:
+            raise ValueError("Conversation not found")
+    else:
+        conversations_store[conversation_id] = {
+            "id": conversation_id,
+            "user_id": user_id,
+            "title": message[:50] + ("..." if len(message) > 50 else ""),
+            "created_at": datetime.utcnow(),
+        }
+
+    prior_messages = history_store.get(conversation_id, [])
+    history_window = _sliding_history_window(prior_messages, _SLIDING_WINDOW_TURNS)
+
+    cache_payload = build_chat_response_cache_payload(
+        firebase_uid=user_id,
+        message=message,
+        document_ids=document_ids,
+        history_turns=history_window,
+    )
+    cached_data = await get_cached_chat_response(cache_payload)
+    if cached_data is not None:
+        cached_data = dict(cached_data)
         cached_data["conversation_id"] = conversation_id
-        return ChatResponse(**cached_data)
+        response_obj = ChatResponse(**cached_data)
+        _append_turn_to_history(conversation_id, message, response_obj.response)
+        return response_obj
 
-    # Create embedding for the query
-    query_embedding = await create_single_embedding(message)
+    query_embedding = await create_single_embedding_cached(
+        user_id,
+        message,
+        document_ids,
+        ttl_seconds=3600,
+    )
 
-    # Search for relevant document chunks using hybrid search
     relevant_chunks = await hybrid_search(
         query_text=message,
         query_embedding=query_embedding,
         user_id=user_id,
         top_k=5,
-        document_ids=document_ids
+        document_ids=document_ids,
     )
 
-    # Calculate confidence score based on chunk scores
     confidence_score = calculate_confidence(relevant_chunks)
-
-    # Build context from relevant chunks
     context = "\n\n".join([chunk["text"] for chunk in relevant_chunks])
 
-    # Generate response using specified model
-    response_text = await generate_response(message, context, custom_prompt, model)
+    response_text = await generate_response(
+        query=message,
+        context=context,
+        history_window=history_window,
+        custom_prompt=custom_prompt,
+        model=model,
+    )
 
-    # Generate follow_up_suggestions
     follow_up_suggestions = await generate_follow_up_suggestions(message, context, model)
 
-    # Create response
     response_data = {
         "message_id": str(uuid.uuid4()),
         "conversation_id": conversation_id,
@@ -76,55 +145,51 @@ async def process_chat_message(
         "sources": [
             {
                 "document_id": chunk["document_id"],
+                "document_name": _document_filename_for_source(chunk["document_id"]),
                 "chunk_index": chunk["chunk_index"],
+                "page_number": chunk.get("page_number"),
                 "score": chunk["score"],
-                "text": chunk.get("text", "")
+                "text_preview": (chunk.get("text", "") or "")[:500],
             }
             for chunk in relevant_chunks
         ],
         "confidence_score": confidence_score,
-        "follow_up_suggestions": follow_up_suggestions
+        "follow_up_suggestions": follow_up_suggestions,
     }
-    
-    # Store in semantic cache
-    await cache_response(message, response_data)
-    
-    # Store conversation and history locally
-    if conversation_id not in conversations_store:
-        conversations_store[conversation_id] = {
-            "id": conversation_id,
-            "user_id": user_id,
-            "title": message[:50] + "...",
-            "created_at": datetime.utcnow()
-        }
-    
-    if conversation_id not in history_store:
-        history_store[conversation_id] = []
-        
-    history_store[conversation_id].append({
-        "role": "user",
-        "content": message,
-        "timestamp": datetime.utcnow().isoformat()
-    })
-    history_store[conversation_id].append({
-        "role": "assistant",
-        "content": response_text,
-        "timestamp": datetime.utcnow().isoformat()
-    })
+
+    await cache_chat_response(cache_payload, response_data, ttl_seconds=3600)
+    _append_turn_to_history(conversation_id, message, response_text)
 
     return ChatResponse(**response_data)
 
 
+def _append_turn_to_history(conversation_id: str, user_message: str, assistant_message: str) -> None:
+    """Append one user + assistant exchange to in-memory history."""
+
+    if conversation_id not in history_store:
+        history_store[conversation_id] = []
+
+    ts = datetime.utcnow().isoformat()
+    history_store[conversation_id].append(
+        {"role": "user", "content": user_message, "timestamp": ts}
+    )
+    history_store[conversation_id].append(
+        {"role": "assistant", "content": assistant_message, "timestamp": ts}
+    )
+
+
 def calculate_confidence(chunks: list) -> float:
-    """Calculate confidence score based on chunk similarity scores"""
+    """Calculate confidence score based on chunk similarity scores."""
+
     if not chunks:
         return 0.0
     avg_score = sum(chunk["score"] for chunk in chunks) / len(chunks)
     return round(avg_score * 100, 2)
 
 
-async def generate_follow_up_suggestions(question: str, context: str, model: str = None) -> list[str]:
-    """Generate follow-up question suggestions"""
+async def generate_follow_up_suggestions(question: str, context: str, model: str | None = None) -> list[str]:
+    """Generate follow-up question suggestions."""
+
     prompt = f"""Based on this context and question, suggest 3 follow-up questions:
 
 Context: {context[:500]}
@@ -134,45 +199,69 @@ Suggest 3 relevant follow-up questions as a JSON array of strings."""
 
     try:
         selected_model = model if model else settings.OPENAI_CHAT_MODEL
-        response = await client.chat.completions.create(
+        await _openai_chat_completion(
             model=selected_model,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.7,
-            max_tokens=200
+            max_tokens=200,
         )
-        # Parse response to extract questions
-        # For now, return placeholder
-        return ["What more can you tell me about this?", "How does this relate to other topics?", "Can you provide examples?"]
+        return [
+            "What more can you tell me about this?",
+            "How does this relate to other topics?",
+            "Can you provide examples?",
+        ]
     except Exception:
         return []
 
 
-async def generate_response(query: str, context: str, custom_prompt: str = None, model: str = None) -> str:
-    """Generate response using LLM with context from documents"""
-    default_system_prompt = """You are a helpful assistant that answers questions based on the provided document context.
-If the answer is not in the context, say so clearly. Always cite the source of your information by mentioning [Source: Document Name, Chunk X]."""
+async def generate_response(
+    query: str,
+    context: str,
+    history_window: list[dict[str, str]],
+    custom_prompt: str | None = None,
+    model: str | None = None,
+) -> str:
+    """Generate response using LLM with RAG context plus recent conversation turns."""
+
+    default_system_prompt = """You are a helpful assistant that answers questions based on the provided document excerpts.
+If the answer is not in the excerpts, say so clearly. Cite sources using the provided document names and chunk indices."""
 
     system_prompt = custom_prompt if custom_prompt else default_system_prompt
 
-    user_prompt = f"""Context from documents:
+    rag_user_block = f"""Use ONLY the following excerpts as evidence (they may be shortened).
+
+EXCERPTS:
 {context}
 
-User question: {query}
+QUESTION:
+{query}
 
-Please provide a helpful answer based on the context above. Include citations to the source documents and chunk numbers in your response."""
+Answer concisely. Include citations like [Source: <document_name>, chunk <chunk_index>]."""
+
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    for turn in history_window:
+        content = turn.get("content", "")
+        if len(content) > 8000:
+            content = content[:8000] + "…"
+        messages.append({"role": turn["role"], "content": content})
+    messages.append({"role": "user", "content": rag_user_block})
 
     try:
         selected_model = model if model else settings.OPENAI_CHAT_MODEL
-        response = await client.chat.completions.create(
+        response = await _openai_chat_completion(
             model=selected_model,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
+            messages=messages,
             temperature=0.7,
-            max_tokens=1000
+            max_tokens=1000,
         )
-
-        return response.choices[0].message.content
+        content_out = response.choices[0].message.content
+        return content_out if isinstance(content_out, str) else ""
     except Exception as e:
-        raise Exception(f"Error generating response: {str(e)}")
+        raise Exception(f"Error generating response: {str(e)}") from e
+
+
+@retry(wait=wait_exponential_jitter(initial=1, max=10), stop=stop_after_attempt(3), reraise=True)
+async def _openai_chat_completion(**kwargs):
+    """Wrapper to apply retries + timeout to OpenAI chat completion calls."""
+
+    return await client.chat.completions.create(**kwargs)

@@ -1,11 +1,24 @@
+from __future__ import annotations
+
+from datetime import datetime
+import uuid
+
 from fastapi import UploadFile
+
+from app.config import settings
 from app.models.schemas import Document
 from app.services.embedding_service import create_embeddings
 from app.services.vector_service import store_embeddings
-import uuid
-import os
-from datetime import datetime
-import aiofiles
+
+
+_ALLOWED_MIME_TYPES_BY_EXT: dict[str, set[str]] = {
+    "pdf": {"application/pdf"},
+    "docx": {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/octet-stream",  # some browsers report docx as octet-stream
+    },
+    "txt": {"text/plain", "application/octet-stream"},
+}
 
 
 # In-memory storage for development (replace with database in production)
@@ -16,9 +29,17 @@ async def process_document(file: UploadFile, user_id: str) -> Document:
     """Process uploaded document: extract text, create embeddings, store in vector DB"""
     
     # Validate file type
-    file_extension = file.filename.split('.')[-1].lower()
+    if not file.filename or "." not in file.filename:
+        raise ValueError("Filename must include an extension")
+    file_extension = file.filename.rsplit(".", 1)[-1].lower()
     if file_extension not in settings.ALLOWED_FILE_TYPES:
         raise ValueError(f"File type {file_extension} not allowed")
+
+    # Validate MIME type
+    content_type = (file.content_type or "").lower()
+    allowed_mimes = _ALLOWED_MIME_TYPES_BY_EXT.get(file_extension, set())
+    if allowed_mimes and content_type and content_type not in allowed_mimes:
+        raise ValueError(f"Invalid MIME type '{content_type}' for .{file_extension}")
     
     # Validate file size
     content = await file.read()
@@ -84,17 +105,31 @@ async def extract_text(content: bytes, file_type: str) -> str:
         raise ValueError(f"Unsupported file type: {file_type}")
 
 
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-
 def chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
-    """Split text into overlapping chunks using semantic boundaries"""
-    text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=chunk_size,
-        chunk_overlap=overlap,
-        length_function=len,
-        is_separator_regex=False,
-    )
-    return text_splitter.split_text(text)
+    """Split text into chunks using semantic chunking.
+
+    Uses LangChain `SemanticChunker` when available; falls back to a robust
+    recursive splitter in minimal environments.
+    """
+
+    try:
+        from langchain_experimental.text_splitter import SemanticChunker
+        from langchain_openai import OpenAIEmbeddings
+
+        embeddings = OpenAIEmbeddings(model=settings.OPENAI_EMBEDDING_MODEL, api_key=settings.OPENAI_API_KEY)
+        splitter = SemanticChunker(embeddings)
+        docs = splitter.create_documents([text])
+        return [d.page_content for d in docs if d.page_content]
+    except Exception:
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=chunk_size,
+            chunk_overlap=overlap,
+            length_function=len,
+            is_separator_regex=False,
+        )
+        return splitter.split_text(text)
 
 
 async def get_user_documents(user_id: str) -> list[Document]:

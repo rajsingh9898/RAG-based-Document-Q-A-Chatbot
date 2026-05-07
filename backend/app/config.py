@@ -1,8 +1,17 @@
+from __future__ import annotations
+
+from typing import List, Literal, Optional
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import List
 
 
 class Settings(BaseSettings):
+    """Application configuration loaded from environment variables.
+
+    In production, secrets should be injected via a secrets manager and provided
+    to the runtime as environment variables (never committed to the repo).
+    """
+
     model_config = SettingsConfigDict(
         env_file=".env",
         case_sensitive=True,
@@ -12,6 +21,7 @@ class Settings(BaseSettings):
     # App Configuration
     APP_NAME: str = "RAG Document Q&A"
     APP_VERSION: str = "1.0.0"
+    ENVIRONMENT: Literal["dev", "staging", "prod"] = "dev"
     DEBUG: bool = True
     
     # OpenAI Configuration
@@ -31,13 +41,21 @@ class Settings(BaseSettings):
     FIREBASE_STORAGE_BUCKET: str = ""
     FIREBASE_MESSAGING_SENDER_ID: str = ""
     FIREBASE_APP_ID: str = ""
+    # Path to Firebase Admin SDK service account JSON. Prefer mounting a secret file.
+    FIREBASE_SERVICE_ACCOUNT_PATH: Optional[str] = None
     
     # CORS Configuration
-    CORS_ORIGINS: List[str] = ["http://localhost:5173", "http://localhost:3000"]
+    # In production, set this to your deployed frontend domain(s) only.
+    CORS_ORIGINS: List[str] = ["http://localhost:5173"]
+    
+    # Redis Configuration (rate limiting + cache + celery broker/backends)
+    REDIS_URL: str = "redis://localhost:6379/0"
+    RATE_LIMIT_DEFAULT: str = "60/minute"
     
     # Document Processing
-    MAX_FILE_SIZE: int = 10485760  # 10MB
-    ALLOWED_FILE_TYPES: List[str] = ["pdf", "docx", "txt", "xlsx", "pptx", "png", "jpg", "jpeg", "mp3", "mp4", "wav"]
+    MAX_FILE_SIZE: int = 20 * 1024 * 1024  # 20MB
+    # Extension whitelist. Keep tight for security; add more types deliberately.
+    ALLOWED_FILE_TYPES: List[str] = ["pdf", "docx", "txt"]
     CHUNK_SIZE: int = 1000
     CHUNK_OVERLAP: int = 200
 

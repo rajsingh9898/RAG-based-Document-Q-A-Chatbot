@@ -1,33 +1,39 @@
-from fastapi import APIRouter, HTTPException, Header, Depends
+from __future__ import annotations
+
+import json
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from app.models.schemas import ChatRequest, ChatResponse
-from app.services.chat_service import process_chat_message, get_user_conversations, get_history
-import uuid
-from datetime import datetime
-import json
+from app.services.chat_service import (
+    conversations_store,
+    get_history,
+    get_user_conversations,
+    process_chat_message,
+)
+from app.security.auth import AuthenticatedUser, get_current_user
+from app.middleware.rate_limit import limiter
 
 router = APIRouter()
 
 
-async def get_user_id(authorization: str = Header(...)) -> str:
-    """Extract user ID from authorization header"""
-    if authorization.startswith("Bearer "):
-        return authorization[7:]
-    raise HTTPException(status_code=401, detail="Invalid authorization header")
-
-
 @router.post("", response_model=ChatResponse)
+@limiter.limit("30/minute")
 async def chat(
-    request: ChatRequest,
-    user_id: str = Depends(get_user_id)
+    request: Request,
+    body: ChatRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Process a chat message and return response"""
     try:
         response = await process_chat_message(
-            message=request.message,
-            user_id=user_id,
-            conversation_id=request.conversation_id,
-            document_ids=request.document_ids
+            message=body.message,
+            user_id=user.firebase_uid,
+            conversation_id=body.conversation_id,
+            document_ids=body.document_ids,
+            custom_prompt=body.custom_prompt,
+            model=body.model,
         )
         return response
     except ValueError as e:
@@ -37,19 +43,23 @@ async def chat(
 
 
 @router.post("/stream")
+@limiter.limit("30/minute")
 async def chat_stream(
-    request: ChatRequest,
-    user_id: str = Depends(get_user_id)
+    request: Request,
+    body: ChatRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Process chat message with streaming response"""
     async def generate():
         try:
             # Get response with sources
             response = await process_chat_message(
-                message=request.message,
-                user_id=user_id,
-                conversation_id=request.conversation_id,
-                document_ids=request.document_ids
+                message=body.message,
+                user_id=user.firebase_uid,
+                conversation_id=body.conversation_id,
+                document_ids=body.document_ids,
+                custom_prompt=body.custom_prompt,
+                model=body.model,
             )
 
             # Stream the response text
@@ -66,18 +76,25 @@ async def chat_stream(
 
 
 @router.get("/conversations")
+@limiter.limit("60/minute")
 async def list_conversations(
-    user_id: str = Depends(get_user_id)
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
 ):
     """List user conversations"""
-    return await get_user_conversations(user_id)
+    return await get_user_conversations(user.firebase_uid)
 
 @router.get("/history/{conversation_id}")
+@limiter.limit("60/minute")
 async def get_chat_history(
+    request: Request,
     conversation_id: str,
-    user_id: str = Depends(get_user_id)
+    user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Get chat history for a conversation"""
+    meta = conversations_store.get(conversation_id)
+    if meta is None or meta.get("user_id") != user.firebase_uid:
+        raise HTTPException(status_code=404, detail="Conversation not found")
     history = await get_history(conversation_id)
     return {"messages": history, "conversation_id": conversation_id}
 
@@ -86,7 +103,7 @@ async def get_chat_history(
 async def export_conversation(
     conversation_id: str,
     format: str = "text",
-    user_id: str = Depends(get_user_id)
+    user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Export conversation history as text or PDF"""
     try:

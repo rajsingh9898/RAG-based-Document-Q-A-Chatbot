@@ -1,16 +1,27 @@
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
-from slowapi.errors import RateLimitExceeded
-from fastapi import Request
+from __future__ import annotations
 
-limiter = Limiter(key_func=get_remote_address)
+from fastapi import Request
+from slowapi import Limiter
+from slowapi.util import get_remote_address
+
+from app.config import settings
+
+limiter = Limiter(
+    key_func=lambda request: get_user_id_from_request(request),
+    storage_uri=settings.REDIS_URL,
+    default_limits=[settings.RATE_LIMIT_DEFAULT],
+)
 
 
 def get_user_id_from_request(request: Request) -> str:
-    """Extract user ID from request for rate limiting"""
-    # Try to get from authorization header first
-    auth_header = request.headers.get("authorization")
-    if auth_header and auth_header.startswith("Bearer "):
-        return auth_header[7:]
-    # Fall back to IP address
+    """Best-effort key for rate limiting.
+
+    We rate-limit primarily by Firebase UID when present; otherwise fallback to IP.
+    Token verification is intentionally avoided here (rate limit should be cheap).
+    """
+
+    firebase_uid = getattr(request.state, "firebase_uid", None)
+    if isinstance(firebase_uid, str) and firebase_uid:
+        return firebase_uid
+
     return get_remote_address(request)

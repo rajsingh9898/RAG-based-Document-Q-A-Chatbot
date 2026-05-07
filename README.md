@@ -140,10 +140,9 @@ npm run dev
 ### Feedback
 - `POST /api/feedback` - Submit feedback on response
 
-## Environment Variables
-
-See `.env.example` for all required environment variables.
-
 ## License
 
 MIT
+
+# 👨‍💻 Author
+## Raj Singh
