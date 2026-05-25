@@ -1,5 +1,4 @@
-import time
-from typing import Dict, List
+from typing import Dict
 from collections import defaultdict
 from datetime import datetime, timedelta
 

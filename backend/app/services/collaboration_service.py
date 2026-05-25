@@ -1,6 +1,5 @@
 from typing import Dict, List, Set
 from datetime import datetime
-import json
 
 class CollaborationService:
     def __init__(self):

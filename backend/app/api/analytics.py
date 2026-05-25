@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Header, Query
-from typing import List, Optional
-from datetime import datetime, timedelta
+from typing import Optional
+from datetime import datetime
 
 router = APIRouter()
 

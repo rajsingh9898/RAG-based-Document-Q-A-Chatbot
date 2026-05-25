@@ -105,7 +105,6 @@ async def extract_text_with_vision(pdf_bytes: bytes) -> str:
         from PyPDF2 import PdfReader
 
         reader = PdfReader(_io.BytesIO(pdf_bytes))
-        num_pages = len(reader.pages)
 
         # Extract text per page
         page_texts: list[str] = []

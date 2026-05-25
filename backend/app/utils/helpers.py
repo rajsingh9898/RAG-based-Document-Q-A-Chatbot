@@ -1,5 +1,4 @@
 import re
-from typing import List
 
 
 def sanitize_filename(filename: str) -> str:

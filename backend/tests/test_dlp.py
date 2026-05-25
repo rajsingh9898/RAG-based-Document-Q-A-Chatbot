@@ -3,9 +3,6 @@ Unit Tests — DLP (Data Loss Prevention) Middleware
 Tests PII detection and redaction logic without starting a server.
 """
 
-import json
-import pytest
-from unittest.mock import AsyncMock, MagicMock
 
 from app.middleware.dlp import redact_text, has_critical_pii, _redact_json
 

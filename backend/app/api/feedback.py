@@ -21,7 +21,7 @@ async def submit_feedback(
     try:
         feedback_id = str(uuid.uuid4())
         # In a real implementation, this would save to a database
-        feedback = Feedback(
+        _feedback = Feedback(
             id=feedback_id,
             message_id=request.message_id,
             user_id=user_id,

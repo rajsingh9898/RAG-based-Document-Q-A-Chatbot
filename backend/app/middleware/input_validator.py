@@ -8,7 +8,7 @@ import html
 import re
 from typing import Final, List, Optional
 from fastapi import UploadFile, HTTPException
-from pydantic import BaseModel, Field, validator, field_validator
+from pydantic import BaseModel, Field, field_validator
 from bs4 import BeautifulSoup
 
 MAX_QUERY_LENGTH: Final[int] = 1000

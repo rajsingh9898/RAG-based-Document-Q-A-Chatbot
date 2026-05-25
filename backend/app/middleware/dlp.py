@@ -83,7 +83,8 @@ _PATTERNS: list[tuple[str, Pattern[str], str, bool]] = [
     ),
     (
         "aws_access_key",
-        re.compile(r"\b(?:AKIA|AIPA|ASIA|AROA|ANPA|ANVA|APKA)[A-Z0-9]{16}\b"),
+        # Allow common AWS access key prefixes + 16-20 alphanumeric chars
+        re.compile(r"\b(?:AKIA|AIPA|ASIA|AROA|ANPA|ANVA|APKA)[A-Z0-9]{16,20}\b"),
         "[REDACTED-AWS-KEY]",
         True,  # critical — block on chat
     ),

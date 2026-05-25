@@ -1,9 +1,8 @@
-from fastapi import APIRouter, HTTPException, Header, Depends, Security
+from fastapi import APIRouter, HTTPException, Depends, Security
 from fastapi.security import APIKeyHeader
-from typing import List, Optional
+from typing import List
 from app.models.schemas import ChatRequest, ChatResponse, Document
 from app.services.chat_service import process_chat_message
-import uuid
 
 router = APIRouter()
 

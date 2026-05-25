@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.evaluation.ragas_evaluator import EvaluationResult, batch_evaluate, evaluate_rag_response
-from app.security.auth import AuthenticatedUser, get_current_user
+from app.security.auth import get_current_user
 
 router = APIRouter()
 

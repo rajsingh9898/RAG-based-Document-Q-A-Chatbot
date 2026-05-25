@@ -20,7 +20,7 @@ async def verify_token(request: Request, body: TokenVerification):
             user_id=user_data.get("uid"),
             email=user_data.get("email")
         )
-    except Exception as e:
+    except Exception:
         return TokenResponse(
             valid=False,
             user_id=None,
@@ -39,5 +39,5 @@ async def me(request: Request, user: AuthenticatedUser = Depends(get_current_use
             display_name=None,
             role="user"
         )
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=401, detail="Invalid token")

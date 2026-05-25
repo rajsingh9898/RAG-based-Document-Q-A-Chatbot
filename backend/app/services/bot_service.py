@@ -1,5 +1,5 @@
 import httpx
-from typing import Optional, Dict
+from typing import Optional
 
 class SlackBotService:
     def __init__(self, bot_token: str):

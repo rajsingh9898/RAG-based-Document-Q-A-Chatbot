@@ -5,7 +5,6 @@ are present on startup. Raises ConfigurationError if any are missing.
 Never logs secret values.
 """
 
-import os
 from pydantic import Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 

@@ -1,5 +1,5 @@
-from fastapi import APIRouter, HTTPException, Header, Request, Depends
-from typing import List, Optional
+from fastapi import APIRouter, HTTPException, Header, Depends
+from typing import List
 from datetime import datetime
 import httpx
 
