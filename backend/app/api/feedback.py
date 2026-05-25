@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Header
+from fastapi import APIRouter, HTTPException, Header, Depends
 from app.models.schemas import FeedbackRequest, Feedback
 import uuid
 

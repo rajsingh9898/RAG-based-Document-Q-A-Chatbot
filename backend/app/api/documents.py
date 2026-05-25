@@ -6,13 +6,14 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Upl
 from app.models.schemas import Document
 from app.services.document_service import process_document, get_user_documents, delete_document
 from app.security.auth import AuthenticatedUser, get_current_user
-from app.middleware.rate_limit import limiter
+from app.middleware.rate_limiter import limiter, ingest_limit
+from app.middleware.input_validator import validate_uploaded_file
 
 router = APIRouter()
 
 
 @router.post("/upload", response_model=Document)
-@limiter.limit("10/minute")
+@ingest_limit()
 async def upload_document(
     request: Request,
     file: UploadFile = File(...),
@@ -20,6 +21,7 @@ async def upload_document(
 ):
     """Upload and process a document"""
     try:
+        await validate_uploaded_file(file)
         document = await process_document(file, user.firebase_uid)
         return document
     except ValueError as e:

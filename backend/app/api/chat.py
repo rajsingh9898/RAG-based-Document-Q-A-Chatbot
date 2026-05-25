@@ -5,7 +5,8 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
-from app.models.schemas import ChatRequest, ChatResponse
+from app.models.schemas import ChatResponse
+from app.middleware.input_validator import SafeChatRequest
 from app.services.chat_service import (
     conversations_store,
     get_history,
@@ -13,16 +14,16 @@ from app.services.chat_service import (
     process_chat_message,
 )
 from app.security.auth import AuthenticatedUser, get_current_user
-from app.middleware.rate_limit import limiter
+from app.middleware.rate_limiter import query_limit, limiter
 
 router = APIRouter()
 
 
 @router.post("", response_model=ChatResponse)
-@limiter.limit("30/minute")
+@query_limit()
 async def chat(
     request: Request,
-    body: ChatRequest,
+    body: SafeChatRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Process a chat message and return response"""
@@ -43,10 +44,10 @@ async def chat(
 
 
 @router.post("/stream")
-@limiter.limit("30/minute")
+@query_limit()
 async def chat_stream(
     request: Request,
-    body: ChatRequest,
+    body: SafeChatRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Process chat message with streaming response"""

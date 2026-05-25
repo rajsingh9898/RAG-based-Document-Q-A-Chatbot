@@ -1,148 +1,178 @@
-# RAG-based Document Q&A Chatbot
+# DocMind AI — RAG-based Document Q&A Chatbot
 
-• Built an end-to-end RAG pipeline with FastAPI, Pinecone, and OpenAI embeddings to answer questions over uploaded documents.
-• Implemented document chunking, semantic retrieval, and streaming chat responses for fast, context-aware answers.
-• Delivered a React + Tailwind web app with Firebase auth, multi-document support, and per-user document storage.
+> **Enterprise-grade RAG chatbot** — Upload PDFs, Word files, and images, then ask questions and get AI-powered answers grounded in your documents.
 
-## Overview
+[![CI](https://github.com/your-org/rag-chatbot/actions/workflows/ci.yml/badge.svg)](https://github.com/your-org/rag-chatbot/actions/workflows/ci.yml)
+[![Security](https://github.com/your-org/rag-chatbot/actions/workflows/security.yml/badge.svg)](https://github.com/your-org/rag-chatbot/actions/workflows/security.yml)
 
-A modern document Q&A chatbot that uses Retrieval-Augmented Generation (RAG) to provide intelligent answers based on uploaded documents.
+---
 
-## Tech Stack
+## Architecture Overview
 
-- **Frontend**: React + Tailwind CSS + Vite
-- **Backend**: FastAPI (Python)
-- **Vector Database**: Pinecone
-- **Embeddings**: OpenAI text-embedding-3-small
-- **LLM**: OpenAI GPT-4
-- **Authentication**: Firebase
-- **Document Processing**: PyPDF2, python-docx, tiktoken
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                     Browser / PWA Client                        │
+│  React 18 + Vite  │  Framer Motion  │  TanStack Query          │
+└────────────────────────────┬────────────────────────────────────┘
+                             │ HTTPS / REST
+┌────────────────────────────▼────────────────────────────────────┐
+│                   FastAPI Backend (Python 3.11)                  │
+│                                                                  │
+│  Middleware Stack (outermost → innermost):                       │
+│  ┌─────────────────────────────────────────────────────────┐    │
+│  │ TraceLogging → CORS/Security → DLP/PII → Auth → SlowAPI │    │
+│  └─────────────────────────────────────────────────────────┘    │
+│                                                                  │
+│  ┌──────────────┐   ┌──────────────┐   ┌───────────────────┐   │
+│  │ Agent Service│   │  Multimodal  │   │ Evaluation Service│   │
+│  │  (CRAG Loop) │   │  (Vision RAG)│   │  (LLM Judge)      │   │
+│  └──────┬───────┘   └──────┬───────┘   └───────────────────┘   │
+│         │                  │                                     │
+│  ┌──────▼───────┐   ┌──────▼───────┐                           │
+│  │ Hybrid Search│   │ GPT-4o Vision│                           │
+│  │ (BM25+Dense) │   │ (Charts/Imgs)│                           │
+│  └──────┬───────┘   └──────────────┘                           │
+└─────────┼───────────────────────────────────────────────────────┘
+          │
+    ┌─────▼─────┐   ┌─────────────┐   ┌──────────────┐
+    │ Pinecone  │   │   Redis     │   │  Firebase    │
+    │ Vector DB │   │  Cache/RL   │   │  Auth/DB     │
+    └───────────┘   └─────────────┘   └──────────────┘
+```
 
-## Features
+## Feature Highlights
 
-• Document upload support for PDF, DOCX, and TXT files.
-• Streaming chat UI with semantic search over embedded document chunks.
-• Firebase authentication with per-user document storage and feedback capture.
-• Analytics, conversation history, quota tracking, and prompt customization.
-• Team workspaces, role-based access control, API key management, and integrations.
-• Voice input support for a more flexible chat experience.
+### 🤖 Advanced AI — Corrective RAG (CRAG)
+- **Agentic workflow** with 4 nodes: Route → Retrieve → Grade Documents → Generate + Grade Output
+- **Self-correcting**: if the generated answer is hallucinated, it re-generates automatically
+- **Vision RAG**: GPT-4o analyses charts and diagrams in PDFs, making them searchable
+- **Hybrid search**: Dense (Pinecone) + Sparse (BM25) with score fusion
+- **Automated evaluation**: LLM judge scores every response for Context Relevance, Faithfulness, and Answer Relevance
+
+### 🔐 Security — Defence in Depth
+| Layer | What it does |
+|---|---|
+| **DLP Middleware** | Redacts 8 PII types (emails, cards, SSN, AWS keys…) before they reach any LLM |
+| **Input Sanitizer** | HTML stripping, Unicode normalization, null-byte removal, path-traversal defense |
+| **Magic Bytes** | Validates files by binary signature, not just extension (blocks EXE-as-PDF) |
+| **Prompt Guard** | Blocks 11 prompt-injection / jailbreak patterns |
+| **Rate Limiting** | Per-user limits via SlowAPI + Redis |
+| **Security Headers** | X-Frame-Options, HSTS, CSP, X-Content-Type-Options |
+| **CORS** | Strict origin allowlist |
+
+### 🚀 DevOps & Infrastructure
+- **Docker**: Multi-stage Dockerfiles for backend (non-root user) and frontend (Nginx)
+- **docker-compose**: One command spins up API + Frontend + Redis + Prometheus + Grafana
+- **CI/CD**: GitHub Actions — lint (Ruff), type-check (mypy), build, unit tests
+- **Security scanning**: Bandit (SAST), Safety (CVE scan), TruffleHog (secret detection)
+- **E2E testing**: Playwright tests for auth flow, chat, document upload, offline mode
+- **Prometheus + Grafana**: Request metrics, latency, and error rate dashboards
+
+### 📱 Frontend — PWA + Offline Mode
+- **Progressive Web App**: Installable on mobile and desktop
+- **Service Worker**: Three caching strategies (Cache-First, Network-First, SWR)
+- **Offline banner**: Detects network loss and shows graceful degradation
+- **Update banner**: Notifies users when a new version is deployed
+- **Voice input**: Web Speech API microphone + text-to-speech playback
+- **EvalBadge**: Animated quality score ring shows RAG scoring per response
+
+---
+
+## Quick Start
+
+### Option A — Docker (Recommended)
+
+```bash
+# 1. Clone and copy env config
+git clone https://github.com/your-org/rag-chatbot.git
+cd rag-chatbot
+cp .env.example backend/.env
+# Edit backend/.env with your real API keys
+
+# 2. Boot the entire stack
+docker compose up --build
+
+# Services:
+#   Frontend  → http://localhost
+#   Backend   → http://localhost:8000
+#   Prometheus → http://localhost:9090
+#   Grafana   → http://localhost:3000  (admin/admin)
+```
+
+### Option B — Local Development
+
+See [SETUP.md](./SETUP.md) for full step-by-step instructions.
+
+---
 
 ## Project Structure
 
 ```
-RAG-based Document Q&A Chatbot/
-├── frontend/                 # React + Tailwind frontend
-│   ├── src/
-│   │   ├── components/      # React components
-│   │   ├── pages/          # Page components
-│   │   ├── services/       # API services
-│   │   ├── context/        # React context
-│   │   └── utils/          # Utility functions
-│   ├── public/
-│   └── package.json
-├── backend/                 # FastAPI backend
+├── backend/
 │   ├── app/
-│   │   ├── api/            # API routes
-│   │   ├── models/         # Database models
-│   │   ├── services/       # Business logic
-│   │   └── utils/          # Utility functions
-│   ├── requirements.txt
-│   └── main.py
-├── .env.example            # Environment variables template
-└── README.md
+│   │   ├── api/           # FastAPI routers (chat, docs, auth, evaluation…)
+│   │   ├── evaluation/    # LLM-judge RAG quality scoring
+│   │   ├── middleware/    # Auth, DLP, rate limiting, CORS, tracing
+│   │   ├── models/        # Pydantic schemas
+│   │   ├── security/      # Auth, prompt guard, input sanitizer
+│   │   ├── services/      # Agent, multimodal, chat, document, embedding…
+│   │   └── utils/         # Secrets, magic bytes
+│   ├── tests/             # Unit tests (pytest)
+│   ├── Dockerfile
+│   └── requirements.txt
+│
+├── frontend/
+│   ├── public/
+│   │   ├── manifest.json  # PWA manifest
+│   │   └── sw.js          # Service Worker
+│   ├── src/
+│   │   ├── components/    # ChatInterface, EvalBadge, InstallPrompt, VoiceInput…
+│   │   ├── pages/         # Chat, Documents, Dashboard, Login
+│   │   └── services/      # API clients
+│   ├── tests/e2e/         # Playwright E2E tests
+│   ├── Dockerfile
+│   └── playwright.config.js
+│
+├── .github/workflows/
+│   ├── ci.yml             # Lint, test, build
+│   ├── security.yml       # Bandit, npm audit, TruffleHog
+│   └── e2e.yml            # Playwright E2E
+│
+├── docker-compose.yml
+└── prometheus.yml
 ```
 
-## Setup Instructions
+---
 
-### Prerequisites
-- Node.js 18+
-- Python 3.10+
-- OpenAI API key
-- Pinecone API key
-- Firebase project
+## Environment Variables
 
-### Backend Setup
+See [`.env.example`](./.env.example) for a complete reference. Required keys:
 
-1. Navigate to backend directory:
+| Variable | Description |
+|---|---|
+| `OPENAI_API_KEY` | OpenAI API key (chat + embeddings + vision) |
+| `PINECONE_API_KEY` | Pinecone vector database key |
+| `PINECONE_INDEX_NAME` | Name of the Pinecone index |
+| `FIREBASE_*` | Firebase project credentials (6 vars) |
+| `VITE_APP_URL` | Frontend URL for CORS (e.g. `http://localhost:5173`) |
+| `REDIS_URL` | Redis connection string |
+
+---
+
+## Running Tests
+
 ```bash
+# Backend unit tests
 cd backend
-```
+pip install pytest pytest-asyncio
+pytest tests/ -v
 
-2. Create virtual environment:
-```bash
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-```
-
-3. Install dependencies:
-```bash
-pip install -r requirements.txt
-```
-
-4. Create `.env` file:
-```
-OPENAI_API_KEY=your_openai_api_key
-PINECONE_API_KEY=your_pinecone_api_key
-PINECONE_INDEX_NAME=rag-documents
-FIREBASE_API_KEY=your_firebase_api_key
-FIREBASE_PROJECT_ID=your_firebase_project_id
-```
-
-5. Run the backend:
-```bash
-uvicorn main:app --reload --port 8000
-```
-
-### Frontend Setup
-
-1. Navigate to frontend directory:
-```bash
+# Frontend E2E tests (requires dev servers running)
 cd frontend
+npm run test:e2e
+
+# With auth (set credentials for full coverage)
+PLAYWRIGHT_USER_EMAIL=you@example.com \
+PLAYWRIGHT_USER_PASSWORD=yourpassword \
+npm run test:e2e
 ```
-
-2. Install dependencies:
-```bash
-npm install
-```
-
-3. Create `.env` file:
-```
-VITE_API_URL=http://localhost:8000
-VITE_FIREBASE_API_KEY=your_firebase_api_key
-VITE_FIREBASE_AUTH_DOMAIN=your_firebase_project_id.firebaseapp.com
-VITE_FIREBASE_PROJECT_ID=your_firebase_project_id
-VITE_FIREBASE_STORAGE_BUCKET=your_firebase_project_id.appspot.com
-VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id
-VITE_FIREBASE_APP_ID=your_firebase_app_id
-```
-
-4. Run the frontend:
-```bash
-npm run dev
-```
-
-## API Endpoints
-
-### Authentication
-- `POST /api/auth/register` - Register new user
-- `POST /api/auth/login` - Login user
-- `POST /api/auth/verify` - Verify Firebase token
-
-### Documents
-- `POST /api/documents/upload` - Upload document
-- `GET /api/documents` - List user documents
-- `DELETE /api/documents/{document_id}` - Delete document
-
-### Chat
-- `POST /api/chat` - Send message and get response
-- `GET /api/chat/history` - Get conversation history
-
-### Feedback
-- `POST /api/feedback` - Submit feedback on response
-
-## License
-
-MIT
-
-# 👨‍💻 Author
-## Raj Singh

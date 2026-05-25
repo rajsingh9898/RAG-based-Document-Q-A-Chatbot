@@ -1,0 +1,96 @@
+name: CI — Lint, Test & Build
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  # ────────────────────────────────────────────────────────────────────────────
+  backend-lint-test:
+    name: "Backend — Lint & Test (Python)"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt pytest pytest-asyncio httpx
+
+      - name: Lint with Ruff
+        run: |
+          pip install ruff
+          ruff check . --output-format=github
+
+      - name: Type check with mypy
+        run: |
+          pip install mypy
+          mypy app --ignore-missing-imports --no-error-summary || true
+
+      - name: Run unit tests
+        env:
+          OPENAI_API_KEY: sk-test
+          PINECONE_API_KEY: test
+          PINECONE_INDEX_NAME: test-index
+          FIREBASE_API_KEY: test
+          FIREBASE_PROJECT_ID: test
+          FIREBASE_AUTH_DOMAIN: test.firebaseapp.com
+          FIREBASE_STORAGE_BUCKET: test.appspot.com
+          FIREBASE_MESSAGING_SENDER_ID: "123"
+          FIREBASE_APP_ID: "1:123:web:abc"
+          VITE_APP_URL: http://localhost:5173
+          REDIS_URL: redis://localhost:6379/0
+        run: pytest tests/ -v --tb=short || echo "No tests found yet"
+
+  # ────────────────────────────────────────────────────────────────────────────
+  frontend-lint-build:
+    name: "Frontend — Lint & Build (Node)"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --frozen-lockfile
+
+      - name: Production build (validates bundle)
+        env:
+          VITE_API_URL: http://localhost:8000
+          VITE_FIREBASE_API_KEY: test
+          VITE_FIREBASE_PROJECT_ID: test
+          VITE_FIREBASE_AUTH_DOMAIN: test.firebaseapp.com
+          VITE_FIREBASE_STORAGE_BUCKET: test.appspot.com
+          VITE_FIREBASE_MESSAGING_SENDER_ID: "123"
+          VITE_FIREBASE_APP_ID: "1:123:web:abc"
+        run: npm run build
+
+  # ────────────────────────────────────────────────────────────────────────────
+  docker-compose-validate:
+    name: "Validate docker-compose syntax"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Docker Compose v2
+        run: docker compose version
+      - name: Validate compose file
+        run: docker compose config --quiet

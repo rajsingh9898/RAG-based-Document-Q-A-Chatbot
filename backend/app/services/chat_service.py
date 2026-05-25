@@ -9,14 +9,13 @@ from tenacity import retry, stop_after_attempt, wait_exponential_jitter
 from app.config import settings
 from app.models.schemas import ChatResponse
 from app.security.prompt_guard import sanitize_and_gate_message
+from app.services.agent_service import run_agent
 from app.services.cache_service import (
     build_chat_response_cache_payload,
     cache_chat_response,
     get_cached_chat_response,
 )
 from app.services.document_service import documents_store
-from app.services.embedding_service import create_single_embedding_cached
-from app.services.search_service import hybrid_search
 
 client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY, timeout=30.0)
 
@@ -110,33 +109,18 @@ async def process_chat_message(
         _append_turn_to_history(conversation_id, message, response_obj.response)
         return response_obj
 
-    query_embedding = await create_single_embedding_cached(
-        user_id,
-        message,
-        document_ids,
-        ttl_seconds=3600,
-    )
-
-    relevant_chunks = await hybrid_search(
-        query_text=message,
-        query_embedding=query_embedding,
+    # ── Agentic RAG pipeline ──────────────────────────────────────────────────
+    agent_result = await run_agent(
+        question=message,
         user_id=user_id,
-        top_k=5,
         document_ids=document_ids,
     )
 
+    response_text = agent_result["answer"]
+    relevant_chunks = agent_result["sources"]
     confidence_score = calculate_confidence(relevant_chunks)
-    context = "\n\n".join([chunk["text"] for chunk in relevant_chunks])
 
-    response_text = await generate_response(
-        query=message,
-        context=context,
-        history_window=history_window,
-        custom_prompt=custom_prompt,
-        model=model,
-    )
-
-    follow_up_suggestions = await generate_follow_up_suggestions(message, context, model)
+    follow_up_suggestions = await generate_follow_up_suggestions(message, response_text, model)
 
     response_data = {
         "message_id": str(uuid.uuid4()),
@@ -159,6 +143,10 @@ async def process_chat_message(
 
     await cache_chat_response(cache_payload, response_data, ttl_seconds=3600)
     _append_turn_to_history(conversation_id, message, response_text)
+
+    # ── Async evaluation (fire-and-forget, never blocks the user) ─────────────
+    import asyncio
+    asyncio.ensure_future(_fire_evaluation(message, response_text, relevant_chunks))
 
     return ChatResponse(**response_data)
 
@@ -185,6 +173,33 @@ def calculate_confidence(chunks: list) -> float:
         return 0.0
     avg_score = sum(chunk["score"] for chunk in chunks) / len(chunks)
     return round(avg_score * 100, 2)
+
+
+async def _fire_evaluation(question: str, answer: str, chunks: list) -> None:
+    """Background task: run RAG quality evaluation and log the result."""
+    try:
+        from app.evaluation.ragas_evaluator import evaluate_rag_response
+        import structlog
+        eval_log = structlog.get_logger("rag.evaluation")
+
+        contexts = [c.get("text", "") for c in chunks if c.get("text")]
+        if not contexts:
+            return
+
+        result = await evaluate_rag_response(
+            question=question,
+            answer=answer,
+            retrieved_contexts=contexts,
+        )
+        eval_log.info(
+            "rag_quality",
+            overall=result.overall_score,
+            context_relevance=result.context_relevance,
+            faithfulness=result.faithfulness,
+            answer_relevance=result.answer_relevance,
+        )
+    except Exception:
+        pass  # Evaluation is non-critical; never surface errors to users
 
 
 async def generate_follow_up_suggestions(question: str, context: str, model: str | None = None) -> list[str]:

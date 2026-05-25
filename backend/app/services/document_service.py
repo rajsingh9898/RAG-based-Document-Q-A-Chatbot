@@ -7,8 +7,10 @@ from fastapi import UploadFile
 
 from app.config import settings
 from app.models.schemas import Document
+from app.security.input_sanitizer import InputSanitizer
 from app.services.embedding_service import create_embeddings
 from app.services.vector_service import store_embeddings
+from app.utils.magic_bytes import UnsupportedFileTypeError, verify_magic_bytes
 
 
 _ALLOWED_MIME_TYPES_BY_EXT: dict[str, set[str]] = {
@@ -18,6 +20,9 @@ _ALLOWED_MIME_TYPES_BY_EXT: dict[str, set[str]] = {
         "application/octet-stream",  # some browsers report docx as octet-stream
     },
     "txt": {"text/plain", "application/octet-stream"},
+    "png": {"image/png", "application/octet-stream"},
+    "jpg": {"image/jpeg", "application/octet-stream"},
+    "jpeg": {"image/jpeg", "application/octet-stream"},
 }
 
 
@@ -26,25 +31,30 @@ documents_store = {}
 
 
 async def process_document(file: UploadFile, user_id: str) -> Document:
-    """Process uploaded document: extract text, create embeddings, store in vector DB"""
-    
-    # Validate file type
-    if not file.filename or "." not in file.filename:
-        raise ValueError("Filename must include an extension")
-    file_extension = file.filename.rsplit(".", 1)[-1].lower()
-    if file_extension not in settings.ALLOWED_FILE_TYPES:
-        raise ValueError(f"File type {file_extension} not allowed")
+    """Process uploaded document: validate, extract text, create embeddings, store in vector DB."""
 
-    # Validate MIME type
+    # ── 1. Sanitize filename ───────────────────────────────────────────────────
+    safe_filename = InputSanitizer.sanitize_filename(file.filename or "upload")
+    file_extension = safe_filename.rsplit(".", 1)[-1].lower()
+    if file_extension not in settings.ALLOWED_FILE_TYPES:
+        raise ValueError(f"File type .{file_extension} not allowed")
+
+    # ── 2. Validate MIME type (browser-reported — not trusted alone) ───────────
     content_type = (file.content_type or "").lower()
     allowed_mimes = _ALLOWED_MIME_TYPES_BY_EXT.get(file_extension, set())
     if allowed_mimes and content_type and content_type not in allowed_mimes:
         raise ValueError(f"Invalid MIME type '{content_type}' for .{file_extension}")
-    
-    # Validate file size
+
+    # ── 3. Read content + enforce size limit ──────────────────────────────────
     content = await file.read()
     if len(content) > settings.MAX_FILE_SIZE:
         raise ValueError(f"File size exceeds maximum of {settings.MAX_FILE_SIZE} bytes")
+
+    # ── 4. Verify magic bytes (defense against extension spoofing) ────────────
+    try:
+        verify_magic_bytes(content, file_extension)
+    except UnsupportedFileTypeError as exc:
+        raise ValueError(str(exc)) from exc
     
     # Extract text based on file type
     text = await extract_text(content, file_extension)
@@ -78,29 +88,33 @@ async def process_document(file: UploadFile, user_id: str) -> Document:
 
 
 async def extract_text(content: bytes, file_type: str) -> str:
-    """Extract text from document based on file type"""
+    """Extract text from document based on file type.
+
+    PDFs are routed through the Multimodal service which uses GPT-4o Vision to
+    describe charts, diagrams, and image-only pages, producing richer embeddings.
+    PNG/JPG images are described entirely via Vision.
+    """
     if file_type == "txt":
-        return content.decode('utf-8')
+        return content.decode("utf-8", errors="replace")
+
     elif file_type == "pdf":
-        # PyPDF2 implementation
-        import io
-        from PyPDF2 import PdfReader
-        pdf_file = io.BytesIO(content)
-        reader = PdfReader(pdf_file)
-        text = ""
-        for page in reader.pages:
-            text += page.extract_text()
-        return text
+        # Use Vision-augmented extraction (falls back to PyPDF2 if pdf2image unavailable)
+        from app.services.multimodal_service import extract_text_with_vision
+        return await extract_text_with_vision(content)
+
     elif file_type == "docx":
-        # python-docx implementation
         import io
         from docx import Document
         docx_file = io.BytesIO(content)
         doc = Document(docx_file)
-        text = ""
-        for paragraph in doc.paragraphs:
-            text += paragraph.text + "\n"
-        return text
+        return "\n".join(p.text for p in doc.paragraphs)
+
+    elif file_type in {"png", "jpg", "jpeg"}:
+        # Images: generate a text description via Vision API for embedding
+        from app.services.multimodal_service import analyze_standalone_image
+        description = await analyze_standalone_image(content)
+        return description or "[Image content — no text could be extracted]"
+
     else:
         raise ValueError(f"Unsupported file type: {file_type}")
 

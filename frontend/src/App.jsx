@@ -5,10 +5,12 @@ import LoginPage from './pages/LoginPage'
 import ChatPage from './pages/ChatPage'
 import DocumentsPage from './pages/DocumentsPage'
 import DashboardPage from './pages/DashboardPage'
+import InstallPrompt from './components/InstallPrompt'
 
 function App() {
   return (
     <ThemeProvider>
+      <InstallPrompt />
       <AuthProvider>
         <Router>
           <Routes>

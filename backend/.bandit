@@ -1,0 +1,6 @@
+[bandit]
+# Skip known-safe test patterns
+skips = B101,B601,B602
+# Only scan app source, not venv or tests
+targets = app
+exclude_dirs = venv,__pycache__,.pytest_cache
