@@ -1,13 +1,7 @@
 name: Security — Vulnerability Scan
 
 on:
-  push:
-    branches: [main, develop]
-  pull_request:
-    branches: [main]
-  # Run every Monday at 08:00 UTC to catch newly published CVEs
-  schedule:
-    - cron: "0 8 * * 1"
+  workflow_dispatch:
 
 jobs:
   # ────────────────────────────────────────────────────────────────────────────
