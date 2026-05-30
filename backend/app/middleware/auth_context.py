@@ -33,6 +33,4 @@ class AuthContextMiddleware(BaseHTTPMiddleware):
                 except Exception:
                     # Do not block the request here; the route dependency will enforce auth.
                     request.state.firebase_uid = None
-
         return await call_next(request)
-

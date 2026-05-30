@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from typing import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
@@ -17,6 +18,16 @@ from app.security.auth import AuthenticatedUser, get_current_user
 from app.middleware.rate_limiter import query_limit, limiter
 
 router = APIRouter()
+
+
+def _chunk_text(text: str, chunk_size: int = 32) -> Iterator[str]:
+    """Yield fixed-size chunks for SSE efficiency over per-character events."""
+
+    if chunk_size <= 0:
+        yield text
+        return
+    for i in range(0, len(text), chunk_size):
+        yield text[i:i + chunk_size]
 
 
 @router.post("", response_model=ChatResponse)
@@ -63,13 +74,15 @@ async def chat_stream(
                 model=body.model,
             )
 
-            # Stream the response text
-            for char in response.response:
-                yield f"data: {json.dumps({'type': 'content', 'content': char})}\n\n"
+            # Stream the response text in coarse chunks to reduce SSE overhead.
+            for chunk in _chunk_text(response.response, chunk_size=48):
+                yield f"data: {json.dumps({'type': 'content', 'content': chunk})}\n\n"
 
             # Send sources at the end
             yield f"data: {json.dumps({'type': 'sources', 'sources': response.sources})}\n\n"
-            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+            if response.follow_up_suggestions:
+                yield f"data: {json.dumps({'type': 'follow_up_suggestions', 'suggestions': response.follow_up_suggestions})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'conversation_id': response.conversation_id, 'message_id': response.message_id})}\n\n"
         except Exception as e:
             yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"
 

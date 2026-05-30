@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import {
   Send, ThumbsUp, ThumbsDown, FileText,
   Copy, Check, RotateCcw, Sparkles,
@@ -220,6 +220,7 @@ export default function ChatInterface({ selectedDocuments, onDocumentSelect, onS
   const [conversationId, setConversationId] = useState(null)
   const [documents, setDocuments] = useState([])
   const [latestAssistantIndex, setLatestAssistantIndex] = useState(null)
+  const abortControllerRef = useRef(null)
   const messagesEndRef = useRef(null)
   const textareaRef = useRef(null)
 
@@ -257,36 +258,95 @@ export default function ChatInterface({ selectedDocuments, onDocumentSelect, onS
     setMessages(prev => [...prev, userMsg])
     setLoading(true)
 
+    const assistantMsg = {
+      role: 'assistant',
+      content: '',
+      messageId: null,
+      sources: [],
+      follow_up_suggestions: [],
+      timestamp: new Date().toISOString(),
+    }
+
+    let assistantIndex = -1
+    setMessages(prev => {
+      assistantIndex = prev.length
+      const next = [...prev, assistantMsg]
+      return next
+    })
+    setLatestAssistantIndex(assistantIndex)
+
+    const updateAssistant = (patch) => {
+      setMessages(prev => prev.map((m, i) => (i === assistantIndex ? { ...m, ...patch } : m)))
+    }
+
     try {
-      const response = await chatAPI.sendMessage(
-        text,
+      const controller = new AbortController()
+      abortControllerRef.current = controller
+
+      let streamedText = ''
+      await chatAPI.streamMessage({
+        message: text,
         conversationId,
-        selectedDocuments.length > 0 ? selectedDocuments : null
-      )
-      setConversationId(response.conversation_id)
-      const assistantMsg = {
-        role: 'assistant',
-        content: response.response,
-        messageId: response.message_id,
-        sources: response.sources,
-        follow_up_suggestions: response.follow_up_suggestions,
-        timestamp: new Date().toISOString(),
-      }
-      setMessages(prev => {
-        const next = [...prev, assistantMsg]
-        setLatestAssistantIndex(next.length - 1)
-        return next
+        documentIds: selectedDocuments.length > 0 ? selectedDocuments : null,
+        signal: controller.signal,
+        onContent: (chunk) => {
+          streamedText += chunk
+          updateAssistant({ content: streamedText })
+        },
+        onSources: (sources) => {
+          updateAssistant({ sources })
+        },
+        onFollowUps: (suggestions) => {
+          updateAssistant({ follow_up_suggestions: suggestions })
+        },
+        onDone: (payload) => {
+          if (payload?.conversation_id) {
+            setConversationId(payload.conversation_id)
+          }
+          if (payload?.message_id) {
+            updateAssistant({ messageId: payload.message_id })
+          }
+        },
       })
+
+      if (!streamedText.trim()) {
+        // Safety fallback when stream yields no content (proxy/network edge cases).
+        const response = await chatAPI.sendMessage(
+          text,
+          conversationId,
+          selectedDocuments.length > 0 ? selectedDocuments : null
+        )
+        setConversationId(response.conversation_id)
+        updateAssistant({
+          content: response.response,
+          messageId: response.message_id,
+          sources: response.sources,
+          follow_up_suggestions: response.follow_up_suggestions,
+        })
+      }
     } catch (err) {
+      if (err?.name === 'AbortError') {
+        updateAssistant({
+          content: 'Response generation stopped.',
+          error: true,
+        })
+        return
+      }
+
       console.error('Error:', err)
-      setMessages(prev => [...prev, {
-        role: 'assistant',
+      updateAssistant({
         content: 'Sorry, I encountered an error. Please try again.',
         error: true,
-        timestamp: new Date().toISOString(),
-      }])
+      })
     } finally {
+      abortControllerRef.current = null
       setLoading(false)
+    }
+  }
+
+  const stopStreaming = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
     }
   }
 
@@ -606,18 +666,24 @@ export default function ChatInterface({ selectedDocuments, onDocumentSelect, onS
                 }}
               />
               <button
-                type="submit"
-                disabled={!input.trim() || loading}
+                type={loading ? 'button' : 'submit'}
+                onClick={loading ? stopStreaming : undefined}
+                disabled={!loading && !input.trim()}
                 className="flex-shrink-0 w-9 h-9 rounded-xl flex items-center justify-center transition-all duration-200 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed"
                 style={{
-                  background: input.trim() && !loading
-                    ? 'linear-gradient(135deg, #6366f1, #d946ef)'
-                    : 'rgba(255,255,255,0.06)',
-                  boxShadow: input.trim() && !loading ? '0 0 16px rgba(99,102,241,0.5)' : 'none',
+                  background: loading
+                    ? 'rgba(239,68,68,0.8)'
+                    : input.trim()
+                      ? 'linear-gradient(135deg, #6366f1, #d946ef)'
+                      : 'rgba(255,255,255,0.06)',
+                  boxShadow: loading
+                    ? '0 0 14px rgba(239,68,68,0.45)'
+                    : input.trim() ? '0 0 16px rgba(99,102,241,0.5)' : 'none',
                   color: '#fff',
                 }}
+                title={loading ? 'Stop generation' : 'Send message'}
               >
-                <Send className="w-4 h-4" />
+                {loading ? <span className="text-xs font-bold">■</span> : <Send className="w-4 h-4" />}
               </button>
             </div>
             <p className="text-xs mt-1.5 pl-1" style={{ color: 'rgba(255,255,255,0.2)' }}>
